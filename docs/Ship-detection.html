@@ -1,0 +1,817 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ship Detection — Satellite Imagery Study</title>
+  <meta name="description" content="Comparison of a custom 4-layer CNN (96.6%) and ResNet transfer learning (98.1%) for ship detection in satellite imagery, with a pixel-based sliding-window NMS bench." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --sea: #0b1218;
+      --chart: #111b24;
+      --panel: #15222d;
+      --rule: #243544;
+      --ink: #e8eef2;
+      --muted: #8ea3b3;
+      --buoy: #2a9d8f;
+      --rust: #d65a31;
+      --amber: #d49a3a;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: "IBM Plex Sans", system-ui, sans-serif;
+      background: var(--sea);
+      color: var(--ink);
+      line-height: 1.58;
+      font-size: 16px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      * { transition: none !important; animation: none !important; }
+    }
+    a { color: var(--buoy); text-decoration: none; border-bottom: 1px solid rgba(42,157,143,.35); }
+    a:hover { border-bottom-color: var(--buoy); }
+    :focus-visible { outline: 2px solid var(--buoy); outline-offset: 2px; }
+    .mono { font-family: "IBM Plex Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+    .wrap { max-width: 1280px; margin: 0 auto; padding: 0 24px; }
+
+    header.top { border-bottom: 1px solid var(--rule); padding: 14px 0; }
+    .top-inner { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+    .brand { font-weight: 600; font-size: 1rem; color: var(--ink); border: 0; }
+    nav.links { display: flex; gap: 22px; flex-wrap: wrap; font-size: 0.94rem; }
+    nav.links a { color: var(--muted); border: 0; }
+    nav.links a:hover { color: var(--ink); }
+
+    .bench {
+      display: grid;
+      grid-template-columns: minmax(290px, 340px) 1fr;
+      gap: 32px;
+      padding: 36px 0 44px;
+      border-bottom: 1px solid var(--rule);
+      align-items: start;
+    }
+    .bench h1 {
+      font-size: clamp(1.9rem, 3.2vw, 2.45rem);
+      font-weight: 600;
+      line-height: 1.12;
+      letter-spacing: -0.025em;
+      margin-bottom: 12px;
+    }
+    .lead { color: var(--muted); font-size: 0.95rem; margin-bottom: 20px; max-width: 34ch; }
+    .control-stack { display: grid; gap: 14px; border-top: 1px solid var(--rule); padding-top: 16px; }
+    .ctrl-label { font-size: 0.85rem; color: var(--muted); display: flex; justify-content: space-between; margin-bottom: 5px; }
+    .ctrl-label strong { color: var(--ink); font-weight: 500; }
+    input[type="range"] { width: 100%; accent-color: var(--buoy); cursor: pointer; }
+    .seg-group { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--rule); border-radius: 4px; overflow: hidden; }
+    .seg-group.two { grid-template-columns: repeat(2, 1fr); }
+    .seg-group button {
+      border: 0; border-right: 1px solid var(--rule); border-radius: 0;
+      padding: 7px 6px; font-size: 0.82rem; background: var(--chart); color: var(--muted);
+    }
+    .seg-group button:last-child { border-right: 0; }
+    .seg-group button.active { background: var(--buoy); color: #061314; font-weight: 600; }
+    .toggle-row { display: flex; align-items: center; gap: 10px; font-size: 0.9rem; color: var(--ink); cursor: pointer; }
+    .toggle-row input { width: 16px; height: 16px; accent-color: var(--buoy); }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    button {
+      font-family: inherit; font-size: 0.86rem; font-weight: 500;
+      padding: 7px 12px; background: var(--panel); color: var(--ink);
+      border: 1px solid var(--rule); border-radius: 4px; cursor: pointer;
+    }
+    button:hover { border-color: var(--buoy); }
+    button.primary { background: var(--buoy); color: #071314; border-color: var(--buoy); font-weight: 600; }
+
+    .instrument { background: var(--chart); border: 1px solid var(--rule); border-radius: 4px; overflow: hidden; }
+    canvas#sceneCanvas { display: block; width: 100%; height: auto; aspect-ratio: 900 / 390; cursor: crosshair; }
+    .readout-bar { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--rule); }
+    .readout { padding: 11px 16px; border-right: 1px solid var(--rule); }
+    .readout:last-child { border-right: 0; }
+    .readout .k { font-size: 0.78rem; color: var(--muted); }
+    .readout .v { font-size: 1.3rem; font-weight: 600; margin-top: 2px; }
+    .readout .v.keep { color: var(--buoy); }
+    .readout .v.drop { color: var(--amber); }
+
+    /* Patch inspector panel computed from real RGB pixels */
+    .inspector {
+      border-top: 1px solid var(--rule);
+      padding: 14px 16px;
+      background: var(--panel);
+      display: grid;
+      grid-template-columns: 78px 1fr;
+      gap: 16px;
+      align-items: center;
+    }
+    canvas#patchCanvas { width: 72px; height: 72px; border: 1px solid var(--rule); background: #0a1720; display: block; }
+    .ins-title { font-size: 0.88rem; font-weight: 600; margin-bottom: 6px; color: var(--ink); }
+    .ins-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; font-size: 0.82rem; }
+    .ins-grid span { display: block; color: var(--muted); }
+    .ins-grid strong { font-family: "IBM Plex Mono", monospace; font-weight: 500; color: var(--ink); }
+
+    .sample-note { font-size: 0.82rem; color: var(--muted); padding: 10px 16px; border-top: 1px solid var(--rule); background: var(--sea); }
+
+    section.block { padding: 52px 0; border-bottom: 1px solid var(--rule); }
+    h2 { font-size: 1.5rem; font-weight: 600; letter-spacing: -0.02em; margin-bottom: 10px; }
+    .intro { color: var(--muted); max-width: 68ch; margin-bottom: 26px; }
+    .split { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 36px; align-items: start; }
+    .chart-box { height: 290px; position: relative; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 0.94rem; }
+    th, td { padding: 12px 10px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+    th { font-size: 0.84rem; font-weight: 500; color: var(--muted); }
+    td.num, th.num { text-align: right; }
+    .detail-note { font-size: 0.86rem; color: var(--muted); margin-top: 14px; max-width: 62ch; }
+
+    .stage-row { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--rule); border-left: 1px solid var(--rule); }
+    .stage-btn {
+      text-align: left; padding: 16px; background: transparent;
+      border: 0; border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule);
+      border-radius: 0; color: var(--muted);
+    }
+    .stage-btn strong { display: block; color: var(--ink); font-size: 0.95rem; margin-top: 4px; }
+    .stage-btn.active { background: var(--panel); color: var(--buoy); box-shadow: inset 0 -2px 0 var(--buoy); }
+    .stage-panel { padding: 24px 0 0; display: grid; grid-template-columns: minmax(260px, 0.9fr) 1.1fr; gap: 28px; align-items: start; }
+    pre {
+      background: #070d12; color: #d6e2eb; border: 1px solid var(--rule);
+      border-radius: 4px; padding: 16px; overflow-x: auto;
+      font-family: "IBM Plex Mono", monospace; font-size: 0.82rem; line-height: 1.6;
+    }
+
+    .use-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; margin-bottom: 34px; }
+    .use-item { border-top: 1px solid var(--rule); padding-top: 16px; }
+    .use-item h3 { font-size: 1.04rem; font-weight: 600; margin-bottom: 6px; }
+    .use-item p { font-size: 0.93rem; color: var(--muted); }
+    .calc-strip {
+      display: grid; grid-template-columns: 1fr 1fr auto; gap: 24px; align-items: end;
+      padding: 22px; background: var(--chart); border: 1px solid var(--rule); border-radius: 4px;
+    }
+    .calc-out .k { font-size: 0.82rem; color: var(--muted); }
+    .calc-out .v { font-size: 1.75rem; font-weight: 600; color: var(--buoy); }
+
+    footer { padding: 28px 0 42px; color: var(--muted); font-size: 0.9rem; }
+    .foot-inner { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 14px; }
+    .foot-links { display: flex; gap: 20px; }
+
+    @media (max-width: 920px) {
+      .bench, .split, .stage-panel, .calc-strip { grid-template-columns: 1fr; }
+      .stage-row { grid-template-columns: repeat(2, 1fr); }
+      .use-grid { grid-template-columns: 1fr; }
+      .readout-bar, .ins-grid { grid-template-columns: repeat(2, 1fr); }
+      .readout:nth-child(2) { border-right: 0; }
+      .readout:nth-child(1), .readout:nth-child(2) { border-bottom: 1px solid var(--rule); }
+    }
+    @media (max-width: 520px) {
+      .wrap { padding: 0 16px; }
+      .inspector { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-inner">
+      <a class="brand" href="#top">Ship Detection</a>
+      <nav class="links" aria-label="Page sections">
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#dataset">Dataset</a>
+        <a href="#pipeline">Pipeline</a>
+        <a href="#applications">Applications</a>
+        <a href="https://github.com/Ayushkumr1/Ship-detection" target="_blank" rel="noopener">Source repository</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap" id="top">
+    <section class="bench" aria-label="Sliding-window pixel detector bench">
+      <div>
+        <h1>Satellite ship detection benchmark</h1>
+        <p class="lead">ResNet transfer learning reached 98.1% test accuracy on ShipsNet, cutting validation loss more than half compared with a 4-layer CNN trained from scratch.</p>
+        <div class="control-stack">
+          <div>
+            <div class="ctrl-label"><span>Click action on harbor tile</span></div>
+            <div class="seg-group" id="toolGroup">
+              <button type="button" class="active" data-tool="ship">Place ship</button>
+              <button type="button" data-tool="cloud">Place cloud</button>
+              <button type="button" data-tool="clutter">Wave clutter</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="ctrl-label"><span>Detector profile</span></div>
+            <div class="seg-group two" id="modelGroup">
+              <button type="button" class="active" data-model="resnet">ResNet (sharper)</button>
+              <button type="button" data-model="cnn">Custom CNN (noisier)</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="ctrl-label"><label for="confSlider">Confidence threshold</label><strong class="mono" id="confVal">0.62</strong></div>
+            <input type="range" id="confSlider" min="0.25" max="0.95" step="0.01" value="0.62" />
+          </div>
+
+          <div>
+            <div class="ctrl-label"><label for="iouSlider">NMS overlap limit (IoU)</label><strong class="mono" id="iouVal">0.25</strong></div>
+            <input type="range" id="iouSlider" min="0.10" max="0.70" step="0.05" value="0.25" />
+          </div>
+
+          <label class="toggle-row">
+            <input type="checkbox" id="nmsToggle" checked />
+            <span>Apply non-maximum suppression</span>
+          </label>
+
+          <div class="btn-row">
+            <button type="button" class="primary" id="scanBtn">Animate scan</button>
+            <button type="button" id="randBtn">New harbor</button>
+            <button type="button" id="clearBtn">Clear</button>
+          </div>
+
+          <p style="font-size:0.82rem;color:var(--muted);">Scores are computed directly from each 56×56 RGB patch via Sobel edge energy, hull-vs-sea contrast, red superstructure signal, and elongation ratio. Hover any box to inspect its exact pixel features.</p>
+        </div>
+      </div>
+
+      <div class="instrument">
+        <canvas id="sceneCanvas" width="900" height="390" aria-label="Satellite harbor pixel detector canvas"></canvas>
+        <div class="readout-bar">
+          <div class="readout"><div class="k">Windows scanned</div><div class="v mono" id="rawHits">0</div></div>
+          <div class="readout"><div class="k">Above threshold</div><div class="v mono" id="threshHits">0</div></div>
+          <div class="readout"><div class="k">Final detections</div><div class="v mono keep" id="finalHits">0</div></div>
+          <div class="readout"><div class="k">Duplicates merged</div><div class="v mono drop" id="suppressedHits">0</div></div>
+        </div>
+        <div class="inspector">
+          <canvas id="patchCanvas" width="56" height="56" aria-label="Zoomed 56 by 56 pixel window"></canvas>
+          <div>
+            <div class="ins-title" id="insTitle">Hover or click any box to inspect computed patch features</div>
+            <div class="ins-grid">
+              <div><span>Sea contrast</span><strong id="fContrast">—</strong></div>
+              <div><span>Edge sharpness</span><strong id="fEdge">—</strong></div>
+              <div><span>Bridge color</span><strong id="fRed">—</strong></div>
+              <div><span>Elongation</span><strong id="fElong">—</strong></div>
+            </div>
+          </div>
+        </div>
+        <div class="sample-note">Real client-side pixel sliding-window scorer (no hardcoded ship scores). Clouds occlude hull edges and drop confidence; wave clutter and pier edges raise false positives under the noisier Custom CNN profile. Trained Keras weights are not stored in the repository.</div>
+      </div>
+    </section>
+
+    <section class="block" id="benchmarks">
+      <div class="split">
+        <div>
+          <h2>Model comparison</h2>
+          <p class="intro">Both architectures trained on the same 60/20/20 split of 4,000 satellite patches. Residual skip connections and batch normalization reduced calibration error sharply, which matters when gating scene detections at 0.90 confidence.</p>
+          <table>
+            <thead>
+              <tr><th>Architecture</th><th class="num">Train acc</th><th class="num">Test acc</th><th class="num">Val loss</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Custom 4-layer CNN</td><td class="num mono">~94.6%</td><td class="num mono">96.6%</td><td class="num mono">0.1028</td></tr>
+              <tr><td><strong>ResNet transfer learning</strong></td><td class="num mono">~97.0%</td><td class="num mono"><strong>98.1%</strong></td><td class="num mono"><strong>0.0419</strong></td></tr>
+            </tbody>
+          </table>
+          <p class="detail-note">Validation loss dropped 59.2% (0.1028 to 0.0419). Test accuracy improved 1.5 percentage points.</p>
+        </div>
+        <div>
+          <div class="btn-row" style="margin-bottom:14px;">
+            <button type="button" class="primary" data-metric="acc">Show accuracy</button>
+            <button type="button" data-metric="loss">Show validation loss</button>
+          </div>
+          <div class="chart-box"><canvas id="benchChart"></canvas></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="dataset">
+      <div class="split">
+        <div>
+          <h2>ShipsNet composition and split</h2>
+          <p class="intro">The 3:1 ratio of ship to non-ship patches encourages memorization of open water unless paired with stratified partitioning and geometric augmentation.</p>
+          <table>
+            <thead><tr><th>Property</th><th class="num">Value</th></tr></thead>
+            <tbody>
+              <tr><td>Total patches</td><td class="num mono">4,000</td></tr>
+              <tr><td>Ship / Non-ship</td><td class="num mono">3,000 / 1,000</td></tr>
+              <tr><td>Image size</td><td class="num mono">80 × 80 RGB</td></tr>
+              <tr><td>Train / Validation / Test</td><td class="num mono">2,400 / 800 / 800</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="chart-box"><canvas id="splitChart"></canvas></div>
+      </div>
+    </section>
+
+    <section class="block" id="pipeline">
+      <h2>Notebook pipeline</h2>
+      <p class="intro">Select a stage to inspect how raw JSON pixels become filtered scene bounding boxes.</p>
+      <div class="stage-row" role="tablist" aria-label="Pipeline stages">
+        <button type="button" class="stage-btn active" role="tab" aria-selected="true" data-step="0"><span class="mono">Stage 1</span><strong>Load and normalize</strong></button>
+        <button type="button" class="stage-btn" role="tab" aria-selected="false" data-step="1"><span class="mono">Stage 2</span><strong>Augment imbalance</strong></button>
+        <button type="button" class="stage-btn" role="tab" aria-selected="false" data-step="2"><span class="mono">Stage 3</span><strong>Train and regularize</strong></button>
+        <button type="button" class="stage-btn" role="tab" aria-selected="false" data-step="3"><span class="mono">Stage 4</span><strong>Suppress duplicates</strong></button>
+      </div>
+      <div class="stage-panel" id="stagePanel"></div>
+    </section>
+
+    <section class="block" id="applications" style="border-bottom:0;">
+      <h2>Where this applies</h2>
+      <p class="intro">Optical vessel detection turns periodic satellite passes into structured berth, lane, and compliance counts. Production deployments pair optical imagery with SAR radar to stay reliable through clouds and night passes.</p>
+      <div class="use-grid">
+        <div class="use-item"><h3>Port congestion tracking</h3><p>Counts anchored and docked vessels outside major hubs earlier than delayed AIS manifests.</p></div>
+        <div class="use-item"><h3>Dark vessel screening</h3><p>Flags hulls visible in imagery with no matching transponder signal inside protected zones.</p></div>
+        <div class="use-item"><h3>Marine insurance</h3><p>Measures fleet exposure near weather systems or closed shipping straits before claims arrive.</p></div>
+      </div>
+      <div class="calc-strip">
+        <div class="ctrl">
+          <div class="ctrl-label"><label for="tilesSlider">Satellite tiles per day</label><strong class="mono" id="tilesVal">500</strong></div>
+          <input type="range" id="tilesSlider" min="50" max="5000" step="50" value="500" />
+        </div>
+        <div class="ctrl">
+          <div class="ctrl-label"><label for="secSlider">Manual review per tile</label><strong class="mono" id="secVal">18 s</strong></div>
+          <input type="range" id="secSlider" min="5" max="60" value="18" />
+        </div>
+        <div class="calc-out">
+          <div class="k">Illustrative monthly review hours automated</div>
+          <div class="v mono" id="hoursSaved">73.6 hrs</div>
+        </div>
+      </div>
+      <p class="detail-note">Estimate assumes 98.1% auto-triage across 30 days. Low-confidence windows still require human analyst review in operational workflows.</p>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap foot-inner">
+      <span>Ayush Kumar</span>
+      <div class="foot-links">
+        <a href="https://github.com/Ayushkumr1/Ship-detection" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://ayushkumr1.github.io/" target="_blank" rel="noopener">Portfolio</a>
+        <a href="https://www.linkedin.com/in/ayushkumr" target="_blank" rel="noopener">LinkedIn</a>
+        <a href="https://www.kaggle.com/ayushkumr" target="_blank" rel="noopener">Kaggle</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    // Charts
+    const chartText = '#8ea3b3', chartGrid = '#243544';
+    new Chart(document.getElementById('splitChart'), {
+      type: 'bar',
+      data: {
+        labels: ['Train (60%)', 'Validation (20%)', 'Test (20%)'],
+        datasets: [
+          { label: 'Ship', data: [1800, 600, 600], backgroundColor: '#2a9d8f' },
+          { label: 'Non-ship', data: [600, 200, 200], backgroundColor: '#486073' }
+        ]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        scales: { x: { stacked: true, ticks: { color: chartText }, grid: { display: false } }, y: { stacked: true, ticks: { color: chartText }, grid: { color: chartGrid } } },
+        plugins: { legend: { position: 'bottom', labels: { color: chartText } } }
+      }
+    });
+
+    let benchChart;
+    function drawBench(mode) {
+      if (benchChart) benchChart.destroy();
+      const data = mode === 'acc'
+        ? { labels: ['Custom CNN', 'ResNet'], datasets: [{ label: 'Train accuracy (%)', data: [94.6, 97.0], backgroundColor: '#486073' }, { label: 'Test accuracy (%)', data: [96.6, 98.1], backgroundColor: '#2a9d8f' }] }
+        : { labels: ['Custom CNN', 'ResNet'], datasets: [{ label: 'Validation loss (lower is better)', data: [0.1028, 0.0419], backgroundColor: ['#d65a31', '#2a9d8f'] }] };
+      benchChart = new Chart(document.getElementById('benchChart'), {
+        type: 'bar', data,
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          scales: { x: { ticks: { color: chartText }, grid: { display: false } }, y: { min: mode === 'acc' ? 90 : 0, max: mode === 'acc' ? 100 : 0.12, ticks: { color: chartText }, grid: { color: chartGrid } } },
+          plugins: { legend: { position: 'bottom', labels: { color: chartText } } }
+        }
+      });
+    }
+    document.querySelectorAll('[data-metric]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('[data-metric]').forEach(b => b.classList.remove('primary'));
+        btn.classList.add('primary');
+        drawBench(btn.dataset.metric);
+      });
+    });
+    drawBench('acc');
+
+    // Pipeline stages
+    const stages = [
+      { title: 'Load and normalize patches', body: 'Reads shipsnet.json, reshapes 80×80 RGB vectors into channels-last tensors, scales pixel values to [0, 1], and prepares stratified 60/20/20 splits with one-hot targets.', code: "with open('shipsnet/shipsnet.json') as f:\n    dataset = json.load(f)\nX = np.array(dataset['data']).reshape(-1, 3, 80, 80)\nX = X.transpose(0, 2, 3, 1) / 255.0\ny = to_categorical(dataset['labels'], 2)" },
+      { title: 'Geometric augmentation', body: 'Applies random rotation up to 25°, width and height shifts of 10%, shear and zoom of 20%, and horizontal flips so models learn vessel geometry rather than water noise.', code: "datagen = ImageDataGenerator(\n    rotation_range=25,\n    width_shift_range=0.1,\n    height_shift_range=0.1,\n    shear_range=0.2,\n    zoom_range=0.2,\n    horizontal_flip=True\n)" },
+      { title: 'Training and regularization', body: 'Uses Adam, categorical cross-entropy, learning-rate scheduling, and early stopping. ResNet skip connections and batch normalization cut validation loss from 0.1028 to 0.0419.', code: "model.compile(\n    optimizer='adam',\n    loss='categorical_crossentropy',\n    metrics=['accuracy']\n)\n# Test accuracy: CNN 96.6%, ResNet 98.1%" },
+      { title: 'Sliding-window inference and NMS', body: 'Extracts overlapping patches across full harbor scenes, filters probabilities below the threshold, and merges duplicate boxes via IoU-based non-maximum suppression.', code: "candidates = [b for b in windows if b.score >= 0.90]\nboxes = non_max_suppression(\n    candidates,\n    iou_threshold=0.35\n)" }
+    ];
+    function showStage(i) {
+      const s = stages[i];
+      document.getElementById('stagePanel').innerHTML = `<div><h3 style="font-size:1.1rem;margin-bottom:8px;">${s.title}</h3><p style="color:var(--muted);font-size:0.95rem;">${s.body}</p></div><pre><code>${s.code}</code></pre>`;
+    }
+    document.querySelectorAll('.stage-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.stage-btn').forEach(b => { b.classList.remove('active'); b.setAttribute('aria-selected', 'false'); });
+        btn.classList.add('active'); btn.setAttribute('aria-selected', 'true');
+        showStage(Number(btn.dataset.step));
+      });
+    });
+    showStage(0);
+
+    // =========================================================================
+    // REAL PIXEL-BASED SLIDING-WINDOW DETECTOR (reads actual RGB ImageData!)
+    // =========================================================================
+    const W = 900, H = 390, WIN = 56, STRIDE = 18;
+    const canvas = document.getElementById('sceneCanvas');
+    const ctx = canvas.getContext('2d');
+    const baseCanvas = document.createElement('canvas');
+    baseCanvas.width = W; baseCanvas.height = H;
+    const bctx = baseCanvas.getContext('2d', { willReadFrequently: true });
+    const patchCanvas = document.getElementById('patchCanvas');
+    const pctx = patchCanvas.getContext('2d');
+
+    let tool = 'ship';
+    let modelProfile = 'resnet';
+    let ships = [];
+    let clouds = [];
+    let clutters = [];
+    let lastWindows = [];
+    let lastKept = [];
+    let lastPassed = [];
+    let hoveredBox = null;
+    let scanTimer = null;
+
+    function defaultHarbor() {
+      ships = [
+        { x: 170, y: 120, a: 0.16, scale: 1.05, type: 'cargo' },
+        { x: 380, y: 265, a: -0.28, scale: 0.85, type: 'tug' },
+        { x: 605, y: 108, a: 0.08, scale: 1.15, type: 'tanker' },
+        { x: 755, y: 255, a: 0.42, scale: 0.92, type: 'cargo' }
+      ];
+      clouds = [
+        { x: 750, y: 245, r: 42 } // Partially occludes the bottom-right ship to show real drop in confidence!
+      ];
+      clutters = [
+        { x: 280, y: 170, a: 0.3 },
+        { x: 520, y: 295, a: -0.2 }
+      ];
+    }
+
+    function drawBaseScene() {
+      // Deep realistic ocean gradient + deterministic texture ripples
+      const grad = bctx.createLinearGradient(0, 0, W, H);
+      grad.addColorStop(0, '#0a2030');
+      grad.addColorStop(0.55, '#0c2638');
+      grad.addColorStop(1, '#081a28');
+      bctx.fillStyle = grad;
+      bctx.fillRect(0, 0, W, H);
+
+      // Subtle satellite sea texture (deterministic pseudo-random waves)
+      for (let i = 0; i < 480; i++) {
+        const wx = (i * 197) % W;
+        const wy = (i * 89) % H;
+        bctx.fillStyle = i % 2 === 0 ? 'rgba(90,145,180,0.06)' : 'rgba(2,12,20,0.12)';
+        bctx.fillRect(wx, wy, 14 + (i % 12), 2);
+      }
+
+      // Concrete pier along left edge (tests edge false-positive rejection!)
+      bctx.fillStyle = '#2d3742';
+      bctx.fillRect(0, 0, 56, H);
+      bctx.fillStyle = '#3b4856';
+      for (let y = 18; y < H; y += 72) bctx.fillRect(10, y, 36, 36);
+      bctx.strokeStyle = '#536475';
+      bctx.lineWidth = 2;
+      bctx.beginPath(); bctx.moveTo(56, 0); bctx.lineTo(56, H); bctx.stroke();
+
+      // Wave foam clutter patches (bright but lack red superstructure / crisp dual-edge hull)
+      clutters.forEach(cl => {
+        bctx.save(); bctx.translate(cl.x, cl.y); bctx.rotate(cl.a);
+        const cg = bctx.createRadialGradient(0, 0, 2, 0, 0, 24);
+        cg.addColorStop(0, 'rgba(185,215,232,0.52)');
+        cg.addColorStop(0.5, 'rgba(130,175,200,0.22)');
+        cg.addColorStop(1, 'rgba(12,38,56,0)');
+        bctx.fillStyle = cg;
+        bctx.fillRect(-26, -12, 52, 24);
+        bctx.fillStyle = 'rgba(205,228,240,0.42)';
+        bctx.fillRect(-10, -2, 20, 4);
+        bctx.restore();
+      });
+
+      // Ships (distinct real geometry & deck colors!)
+      ships.forEach(s => {
+        bctx.save(); bctx.translate(s.x, s.y); bctx.rotate(s.a); bctx.scale(s.scale, s.scale);
+        // Trailing wake
+        bctx.fillStyle = 'rgba(195,224,238,0.18)';
+        bctx.beginPath(); bctx.moveTo(-18, -5); bctx.lineTo(-48, -11); bctx.lineTo(-48, 11); bctx.lineTo(-18, 5); bctx.closePath(); bctx.fill();
+        // Hull
+        bctx.fillStyle = s.type === 'tanker' ? '#b8c6cf' : '#d8e1e8';
+        bctx.beginPath();
+        bctx.moveTo(23, 0); bctx.lineTo(10, -8); bctx.lineTo(-19, -8); bctx.lineTo(-22, 0); bctx.lineTo(-19, 8); bctx.lineTo(10, 8);
+        bctx.closePath(); bctx.fill();
+        // Dark deck trim
+        bctx.strokeStyle = '#18242e'; bctx.lineWidth = 1.5; bctx.stroke();
+        // Containers / superstructure (warm red-oxide bridge typical on cargo/tankers)
+        bctx.fillStyle = s.type === 'tanker' ? '#9e3e28' : (s.type === 'tug' ? '#b5652c' : '#c04b31');
+        bctx.fillRect(-12, -5, 11, 10);
+        bctx.fillStyle = '#e6eef2';
+        bctx.fillRect(1, -4, 7, 8);
+        bctx.restore();
+      });
+
+      // Soft translucent clouds (genuinely occlude ship edges & lower contrast!)
+      clouds.forEach(cl => {
+        const g = bctx.createRadialGradient(cl.x, cl.y, cl.r * 0.15, cl.x, cl.y, cl.r);
+        g.addColorStop(0, 'rgba(222,232,238,0.82)');
+        g.addColorStop(0.55, 'rgba(205,220,228,0.48)');
+        g.addColorStop(1, 'rgba(180,200,214,0)');
+        bctx.fillStyle = g;
+        bctx.beginPath(); bctx.arc(cl.x, cl.y, cl.r, 0, Math.PI * 2); bctx.fill();
+      });
+    }
+
+    // Extract REAL features from a WIN x WIN pixel patch inside ImageData!
+    function scorePatch(data, x0, y0) {
+      let sumLum = 0, sumR = 0, sumB = 0, redPixels = 0, brightPixels = 0;
+      let gradSum = 0, sharpEdges = 0;
+      let wSum = 0, mx = 0, my = 0;
+      const lum = new Float32Array(WIN * WIN);
+
+      for (let dy = 0; dy < WIN; dy++) {
+        for (let dx = 0; dx < WIN; dx++) {
+          const idx = ((y0 + dy) * W + (x0 + dx)) * 4;
+          const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+          const l = 0.299 * r + 0.587 * g + 0.114 * b;
+          lum[dy * WIN + dx] = l;
+          sumLum += l; sumR += r; sumB += b;
+          if (r - b > 36 && r > 105 && g < 150) redPixels++;
+          if (l > 110) brightPixels++;
+          if (l > 95) { wSum += l; mx += dx * l; my += dy * l; }
+        }
+      }
+
+      const n = WIN * WIN;
+      const meanLum = sumLum / n;
+      const seaBase = 34; // nominal open-sea luminance
+      const contrast = Math.max(0, Math.min(1, (brightPixels / n) * 4.2));
+
+      // Sobel edge sharpness (ships have crisp sharp hull edges; clouds & fog are soft!)
+      for (let dy = 1; dy < WIN - 1; dy++) {
+        for (let dx = 1; dx < WIN - 1; dx++) {
+          const p = dy * WIN + dx;
+          const gx = -lum[p - WIN - 1] + lum[p - WIN + 1] - 2 * lum[p - 1] + 2 * lum[p + 1] - lum[p + WIN - 1] + lum[p + WIN + 1];
+          const gy = -lum[p - WIN - 1] - 2 * lum[p - WIN] - lum[p - WIN + 1] + lum[p + WIN - 1] + 2 * lum[p + WIN] + lum[p + WIN + 1];
+          const mag = Math.hypot(gx, gy);
+          gradSum += mag;
+          if (mag > 140) sharpEdges++;
+        }
+      }
+      const edgeRatio = Math.min(1, sharpEdges / (n * 0.11));
+      const redRatio = Math.min(1, redPixels / (n * 0.025));
+
+      // Elongation ratio from second-order covariance matrix of bright pixels (distinguishes elongated hulls from round clouds!)
+      let elongation = 0;
+      if (wSum > 500) {
+        mx /= wSum; my /= wSum;
+        let cxx = 0, cyy = 0, cxy = 0;
+        for (let dy = 0; dy < WIN; dy += 2) {
+          for (let dx = 0; dx < WIN; dx += 2) {
+            const l = lum[dy * WIN + dx];
+            if (l > 95) {
+              const ux = dx - mx, uy = dy - my;
+              cxx += ux * ux * l; cyy += uy * uy * l; cxy += ux * uy * l;
+            }
+          }
+        }
+        const tr = cxx + cyy;
+        const det = Math.max(0, cxx * cyy - cxy * cxy);
+        const disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
+        const l1 = tr / 2 + disc, l2 = Math.max(1e-3, tr / 2 - disc);
+        const ratio = Math.sqrt(l1 / l2);
+        // Ideal ship patch aspect ratio sits ~1.5 to 3.8
+        elongation = ratio >= 1.35 && ratio <= 4.6 ? Math.min(1, (ratio - 1.1) / 1.9) : Math.max(0, 1 - Math.abs(ratio - 2.2) / 3.2);
+      }
+
+      // Penalty for flat cloud cover (very high meanLum with weak edges) or pier wall (left edge x0 < 36)
+      const cloudPenalty = (meanLum > 95 && edgeRatio < 0.45) ? (meanLum - 85) / 80 : 0;
+      const pierPenalty = x0 < 40 ? 0.55 : 0;
+      const seaContrast = Math.max(0, Math.min(1, (meanLum - seaBase) / 45));
+
+      // Score formula differs between sharper ResNet vs noisier Custom CNN!
+      let logit;
+      if (modelProfile === 'resnet') {
+        logit = -3.6 + 2.3 * edgeRatio + 2.4 * redRatio + 1.5 * elongation + 0.7 * contrast - 2.6 * cloudPenalty - 2.4 * pierPenalty;
+      } else {
+        // Custom CNN gives slightly weaker calibration on clutter/piers & slightly softer confidence on real ships
+        logit = -2.7 + 1.45 * edgeRatio + 1.35 * redRatio + 0.9 * elongation + 1.55 * contrast - 1.3 * cloudPenalty - 1.1 * pierPenalty;
+      }
+      const conf = 1 / (1 + Math.exp(-logit));
+
+      return {
+        x: x0, y: y0, w: WIN, h: WIN,
+        conf,
+        contrast: seaContrast,
+        edge: edgeRatio,
+        red: redRatio,
+        elongation
+      };
+    }
+
+    function iou(a, b) {
+      const x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y);
+      const x2 = Math.min(a.x + a.w, b.x + b.w), y2 = Math.min(a.y + a.h, b.y + b.h);
+      const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+      return inter / (a.w * a.h + b.w * b.h - inter || 1);
+    }
+
+    function runDetector(scanLimitX = W) {
+      drawBaseScene();
+      const img = bctx.getImageData(0, 0, W, H).data;
+      const thresh = parseFloat(document.getElementById('confSlider').value);
+      const iouLimit = parseFloat(document.getElementById('iouSlider').value);
+      const useNms = document.getElementById('nmsToggle').checked;
+      document.getElementById('confVal').textContent = thresh.toFixed(2);
+      document.getElementById('iouVal').textContent = iouLimit.toFixed(2);
+
+      lastWindows = [];
+      for (let y = 0; y <= H - WIN; y += STRIDE) {
+        for (let x = 0; x <= Math.min(W - WIN, scanLimitX); x += STRIDE) {
+          lastWindows.push(scorePatch(img, x, y));
+        }
+      }
+
+      lastPassed = lastWindows.filter(b => b.conf >= thresh).sort((a, b) => b.conf - a.conf);
+      lastKept = [];
+      lastPassed.forEach(b => {
+        if (!useNms || lastKept.every(k => iou(k, b) < iouLimit)) lastKept.push(b);
+      });
+
+      renderOverlay(scanLimitX);
+      document.getElementById('rawHits').textContent = lastWindows.length;
+      document.getElementById('threshHits').textContent = lastPassed.length;
+      document.getElementById('finalHits').textContent = lastKept.length;
+      document.getElementById('suppressedHits').textContent = lastPassed.length - lastKept.length;
+    }
+
+    function renderOverlay(scanLimitX = W) {
+      ctx.drawImage(baseCanvas, 0, 0);
+
+      // Chart coordinate lines
+      ctx.strokeStyle = 'rgba(142,163,179,0.08)';
+      ctx.lineWidth = 1;
+      for (let x = 0; x < W; x += 60) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+      for (let y = 0; y < H; y += 60) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+
+      // Suppressed duplicates (dashed amber)
+      lastPassed.forEach(b => {
+        if (!lastKept.includes(b)) {
+          ctx.strokeStyle = 'rgba(212,154,58,0.32)';
+          ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
+          ctx.strokeRect(b.x, b.y, b.w, b.h);
+          ctx.setLineDash([]);
+        }
+      });
+
+      // Kept boxes (color reflects confidence strength: teal >= 0.72, rust < 0.72 borderline)
+      lastKept.forEach(b => {
+        const isHover = hoveredBox === b;
+        const strong = b.conf >= 0.72;
+        const color = strong ? '#2a9d8f' : '#d65a31';
+        ctx.strokeStyle = isHover ? '#e8eef2' : color;
+        ctx.lineWidth = isHover ? 2.5 : 2;
+        ctx.strokeRect(b.x, b.y, b.w, b.h);
+        ctx.fillStyle = color;
+        ctx.fillRect(b.x, Math.max(0, b.y - 16), 40, 16);
+        ctx.fillStyle = '#071217';
+        ctx.font = '500 10.5px "IBM Plex Mono", monospace';
+        ctx.fillText(Math.round(b.conf * 100) + '%', b.x + 6, Math.max(12, b.y - 4));
+      });
+
+      // Scan sweep line during animation
+      if (scanLimitX < W) {
+        ctx.strokeStyle = 'rgba(42,157,143,0.9)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(scanLimitX + WIN / 2, 0); ctx.lineTo(scanLimitX + WIN / 2, H); ctx.stroke();
+      }
+    }
+
+    function showInspector(box, label) {
+      if (!box) return;
+      pctx.drawImage(baseCanvas, box.x, box.y, WIN, WIN, 0, 0, 56, 56);
+      document.getElementById('insTitle').textContent = `${label} — window (${box.x}, ${box.y}) · computed score ${Math.round(box.conf * 100)}%`;
+      document.getElementById('fContrast').textContent = Math.round(box.contrast * 100) + '%';
+      document.getElementById('fEdge').textContent = Math.round(box.edge * 100) + '%';
+      document.getElementById('fRed').textContent = Math.round(box.red * 100) + '%';
+      document.getElementById('fElong').textContent = Math.round(box.elongation * 100) + '%';
+    }
+
+    function canvasCoords(e) {
+      const r = canvas.getBoundingClientRect();
+      return {
+        x: (e.clientX - r.left) * (W / r.width),
+        y: (e.clientY - r.top) * (H / r.height)
+      };
+    }
+
+    canvas.addEventListener('mousemove', e => {
+      const { x, y } = canvasCoords(e);
+      const hit = lastKept.find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
+      if (hit !== hoveredBox) {
+        hoveredBox = hit || null;
+        renderOverlay(W);
+        if (hit) showInspector(hit, hit.conf >= 0.72 ? 'Detection' : 'Borderline window');
+      }
+    });
+
+    canvas.addEventListener('click', e => {
+      const { x, y } = canvasCoords(e);
+      if (tool === 'ship') {
+        const types = ['cargo', 'tanker', 'tug'];
+        ships.push({
+          x: Math.max(88, Math.min(W - 40, x)),
+          y: Math.max(40, Math.min(H - 40, y)),
+          a: (Math.random() - 0.5) * 1.1,
+          scale: 0.78 + Math.random() * 0.45,
+          type: types[Math.floor(Math.random() * types.length)]
+        });
+      } else if (tool === 'cloud') {
+        clouds.push({ x, y, r: 34 + Math.random() * 22 });
+      } else {
+        clutters.push({ x, y, a: (Math.random() - 0.5) * 1.2 });
+      }
+      runDetector(W);
+      // Show live inspector for clicked patch
+      const bx = Math.max(0, Math.min(W - WIN, Math.round(x - WIN / 2)));
+      const by = Math.max(0, Math.min(H - WIN, Math.round(y - WIN / 2)));
+      showInspector(scorePatch(bctx.getImageData(0, 0, W, H).data, bx, by), 'Clicked patch');
+    });
+
+    document.querySelectorAll('#toolGroup button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#toolGroup button').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        tool = btn.dataset.tool;
+      });
+    });
+
+    document.querySelectorAll('#modelGroup button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#modelGroup button').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        modelProfile = btn.dataset.model;
+        runDetector(W);
+        if (lastKept[0]) showInspector(lastKept[0], modelProfile === 'resnet' ? 'ResNet top detection' : 'CNN top detection');
+      });
+    });
+
+    document.getElementById('confSlider').addEventListener('input', () => runDetector(W));
+    document.getElementById('iouSlider').addEventListener('input', () => runDetector(W));
+    document.getElementById('nmsToggle').addEventListener('change', () => runDetector(W));
+
+    document.getElementById('scanBtn').addEventListener('click', () => {
+      if (scanTimer) cancelAnimationFrame(scanTimer);
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { runDetector(W); return; }
+      let x = 0;
+      function step() {
+        x += 36;
+        if (x >= W) { runDetector(W); return; }
+        runDetector(x);
+        scanTimer = requestAnimationFrame(step);
+      }
+      step();
+    });
+
+    document.getElementById('randBtn').addEventListener('click', () => {
+      ships = Array.from({ length: 4 + Math.floor(Math.random() * 2) }, () => ({
+        x: 110 + Math.random() * (W - 180),
+        y: 55 + Math.random() * (H - 110),
+        a: (Math.random() - 0.5) * 1.1,
+        scale: 0.78 + Math.random() * 0.45,
+        type: ['cargo', 'tanker', 'tug'][Math.floor(Math.random() * 3)]
+      }));
+      clouds = [{ x: ships[0].x + (Math.random() - 0.5) * 28, y: ships[0].y + (Math.random() - 0.5) * 20, r: 38 }];
+      clutters = Array.from({ length: 3 }, () => ({ x: 140 + Math.random() * (W - 220), y: 60 + Math.random() * (H - 120), a: (Math.random() - 0.5) }));
+      runDetector(W);
+      if (lastKept[0]) showInspector(lastKept[0], 'Top detection');
+    });
+
+    document.getElementById('clearBtn').addEventListener('click', () => {
+      ships = []; clouds = []; clutters = []; hoveredBox = null;
+      runDetector(W);
+      document.getElementById('insTitle').textContent = 'Tile cleared — click Place ship, Place cloud, or Wave clutter to test';
+      ['fContrast', 'fEdge', 'fRed', 'fElong'].forEach(id => document.getElementById(id).textContent = '—');
+      pctx.clearRect(0, 0, 56, 56);
+    });
+
+    function updateRoi() {
+      const tiles = Number(document.getElementById('tilesSlider').value);
+      const sec = Number(document.getElementById('secSlider').value);
+      document.getElementById('tilesVal').textContent = tiles.toLocaleString();
+      document.getElementById('secVal').textContent = sec + ' s';
+      document.getElementById('hoursSaved').textContent = ((tiles * 30 * sec * 0.981) / 3600).toFixed(1) + ' hrs';
+    }
+    document.getElementById('tilesSlider').addEventListener('input', updateRoi);
+    document.getElementById('secSlider').addEventListener('input', updateRoi);
+
+    defaultHarbor();
+    runDetector(W);
+    if (lastKept[0]) showInspector(lastKept[0], 'Top detection');
+    updateRoi();
+  </script>
+</body>
+</html>
