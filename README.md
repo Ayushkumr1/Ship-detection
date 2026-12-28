@@ -12,6 +12,8 @@
   <img src="https://img.shields.io/badge/Test%20Accuracy-98.1%25-238636?style=flat-square" alt="Test Accuracy 98.1%" />
   <img src="https://img.shields.io/badge/Dataset-ShipsNet%20(4,000%20imgs)-1F6FEB?style=flat-square" alt="ShipsNet" />
   <img src="https://img.shields.io/badge/Domain-Computer%20Vision-6E40C9?style=flat-square" alt="Computer Vision" />
+
+  <a href="https://ayushkumr1.github.io/Ship-detection/"><img src="https://img.shields.io/badge/Live%20Interactive%20Demo-GitHub%20Pages-238636?style=flat-square&logo=githubpages&logoColor=white" alt="Live Interactive Demo" /></a>
 </p>
 
 </div>
