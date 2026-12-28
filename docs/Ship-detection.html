@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ship Detection — Satellite Imagery Study</title>
+  <meta name="description" content="Comparison of a custom 4-layer CNN (96.6%) and ResNet transfer learning (98.1%) for ship detection in satellite imagery, with a sliding-window NMS bench." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --sea: #0b1218;
+      --chart: #111b24;
+      --panel: #15222d;
+      --rule: #243544;
+      --ink: #e8eef2;
+      --muted: #8ea3b3;
+      --buoy: #2a9d8f;
+      --rust: #d65a31;
+      --amber: #d49a3a;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: "IBM Plex Sans", system-ui, sans-serif;
+      background: var(--sea);
+      color: var(--ink);
+      line-height: 1.58;
+      font-size: 16px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      * { transition: none !important; animation: none !important; }
+    }
+    a { color: var(--buoy); text-decoration: none; border-bottom: 1px solid rgba(42,157,143,.35); }
+    a:hover { border-bottom-color: var(--buoy); }
+    :focus-visible { outline: 2px solid var(--buoy); outline-offset: 2px; }
+    .mono { font-family: "IBM Plex Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+    .wrap { max-width: 1280px; margin: 0 auto; padding: 0 24px; }
+
+    /* Minimal single-row masthead */
+    header.top {
+      border-bottom: 1px solid var(--rule);
+      padding: 14px 0;
+    }
+    .top-inner { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+    .brand { font-weight: 600; font-size: 1rem; color: var(--ink); border: 0; }
+    nav.links { display: flex; gap: 22px; flex-wrap: wrap; font-size: 0.94rem; }
+    nav.links a { color: var(--muted); border: 0; }
+    nav.links a:hover { color: var(--ink); }
+
+    /* Proof opening: controls beside live instrument */
+    .bench {
+      display: grid;
+      grid-template-columns: minmax(290px, 340px) 1fr;
+      gap: 32px;
+      padding: 40px 0 44px;
+      border-bottom: 1px solid var(--rule);
+      align-items: start;
+    }
+    .bench h1 {
+      font-size: clamp(1.95rem, 3.4vw, 2.55rem);
+      font-weight: 600;
+      line-height: 1.12;
+      letter-spacing: -0.025em;
+      margin-bottom: 14px;
+    }
+    .lead { color: var(--muted); font-size: 0.98rem; margin-bottom: 24px; max-width: 34ch; }
+    .control-stack { display: grid; gap: 18px; border-top: 1px solid var(--rule); padding-top: 20px; }
+    .ctrl label { display: flex; justify-content: space-between; font-size: 0.88rem; color: var(--muted); margin-bottom: 6px; }
+    .ctrl label strong { color: var(--ink); font-weight: 500; }
+    input[type="range"] { width: 100%; accent-color: var(--buoy); cursor: pointer; }
+    .toggle-row { display: flex; align-items: center; gap: 10px; font-size: 0.92rem; color: var(--ink); cursor: pointer; }
+    .toggle-row input { width: 16px; height: 16px; accent-color: var(--buoy); }
+    .btn-row { display: flex; gap: 10px; flex-wrap: wrap; }
+    button, .link-btn {
+      font-family: inherit;
+      font-size: 0.88rem;
+      font-weight: 500;
+      padding: 8px 14px;
+      background: var(--panel);
+      color: var(--ink);
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    button:hover, .link-btn:hover { border-color: var(--buoy); }
+    button.primary { background: var(--buoy); color: #071314; border-color: var(--buoy); font-weight: 600; }
+
+    .instrument { background: var(--chart); border: 1px solid var(--rule); border-radius: 4px; overflow: hidden; }
+    canvas#sceneCanvas { display: block; width: 100%; height: 390px; cursor: crosshair; }
+    .readout-bar {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border-top: 1px solid var(--rule);
+    }
+    .readout { padding: 12px 16px; border-right: 1px solid var(--rule); }
+    .readout:last-child { border-right: 0; }
+    .readout .k { font-size: 0.8rem; color: var(--muted); }
+    .readout .v { font-size: 1.35rem; font-weight: 600; margin-top: 2px; }
+    .readout .v.keep { color: var(--buoy); }
+    .readout .v.drop { color: var(--amber); }
+    .sample-note { font-size: 0.84rem; color: var(--muted); padding: 10px 16px; border-top: 1px solid var(--rule); background: var(--panel); }
+
+    /* Sections */
+    section.block { padding: 52px 0; border-bottom: 1px solid var(--rule); }
+    h2 { font-size: 1.5rem; font-weight: 600; letter-spacing: -0.02em; margin-bottom: 10px; }
+    .intro { color: var(--muted); max-width: 68ch; margin-bottom: 26px; }
+    .split { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 36px; align-items: start; }
+    .chart-box { height: 290px; position: relative; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 0.94rem; }
+    th, td { padding: 12px 10px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+    th { font-size: 0.84rem; font-weight: 500; color: var(--muted); }
+    td.num, th.num { text-align: right; }
+    .detail-note { font-size: 0.86rem; color: var(--muted); margin-top: 14px; max-width: 62ch; }
+
+    /* Horizontal pipeline selector */
+    .stage-row { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--rule); border-left: 1px solid var(--rule); }
+    .stage-btn {
+      text-align: left;
+      padding: 16px;
+      background: transparent;
+      border: 0;
+      border-right: 1px solid var(--rule);
+      border-bottom: 1px solid var(--rule);
+      border-radius: 0;
+      color: var(--muted);
+    }
+    .stage-btn strong { display: block; color: var(--ink); font-size: 0.95rem; margin-top: 4px; }
+    .stage-btn.active { background: var(--panel); color: var(--buoy); box-shadow: inset 0 -2px 0 var(--buoy); }
+    .stage-panel { padding: 24px 0 0; display: grid; grid-template-columns: minmax(260px, 0.9fr) 1.1fr; gap: 28px; align-items: start; }
+    pre {
+      background: #070d12;
+      color: #d6e2eb;
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      padding: 16px;
+      overflow-x: auto;
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 0.82rem;
+      line-height: 1.6;
+    }
+
+    /* Use cases ledger */
+    .use-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; margin-bottom: 34px; }
+    .use-item { border-top: 1px solid var(--rule); padding-top: 16px; }
+    .use-item h3 { font-size: 1.04rem; font-weight: 600; margin-bottom: 6px; }
+    .use-item p { font-size: 0.93rem; color: var(--muted); }
+    .calc-strip {
+      display: grid;
+      grid-template-columns: 1fr 1fr auto;
+      gap: 24px;
+      align-items: end;
+      padding: 22px;
+      background: var(--chart);
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+    }
+    .calc-out .k { font-size: 0.82rem; color: var(--muted); }
+    .calc-out .v { font-size: 1.75rem; font-weight: 600; color: var(--buoy); }
+
+    footer { padding: 28px 0 42px; color: var(--muted); font-size: 0.9rem; }
+    .foot-inner { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 14px; }
+    .foot-links { display: flex; gap: 20px; }
+
+    @media (max-width: 920px) {
+      .bench, .split, .stage-panel, .calc-strip { grid-template-columns: 1fr; }
+      .stage-row { grid-template-columns: repeat(2, 1fr); }
+      .use-grid { grid-template-columns: 1fr; }
+      .readout-bar { grid-template-columns: repeat(2, 1fr); }
+      .readout:nth-child(2) { border-right: 0; }
+      .readout:nth-child(1), .readout:nth-child(2) { border-bottom: 1px solid var(--rule); }
+    }
+    @media (max-width: 520px) {
+      .wrap { padding: 0 16px; }
+      canvas#sceneCanvas { height: 290px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-inner">
+      <a class="brand" href="#top">Ship Detection</a>
+      <nav class="links" aria-label="Page sections">
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#dataset">Dataset</a>
+        <a href="#pipeline">Pipeline</a>
+        <a href="#applications">Applications</a>
+        <a href="https://github.com/Ayushkumr1/Ship-detection" target="_blank" rel="noopener">Source repository</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap" id="top">
+    <section class="bench" aria-label="Sliding-window detector bench">
+      <div>
+        <h1>Satellite ship detection benchmark</h1>
+        <p class="lead">ResNet transfer learning reached 98.1% test accuracy on ShipsNet, cutting validation loss more than half compared with a 4-layer CNN trained from scratch.</p>
+        <div class="control-stack">
+          <div class="ctrl">
+            <label for="confSlider"><span>Confidence threshold</span><strong class="mono" id="confVal">0.90</strong></label>
+            <input type="range" id="confSlider" min="0.50" max="0.98" step="0.02" value="0.90" />
+          </div>
+          <label class="toggle-row">
+            <input type="checkbox" id="nmsToggle" checked />
+            <span>Apply non-maximum suppression</span>
+          </label>
+          <div class="btn-row">
+            <button type="button" id="randBtn">Randomize vessels</button>
+            <button type="button" id="clearBtn">Clear tile</button>
+          </div>
+          <p style="font-size:0.86rem;color:var(--muted);">Click inside the harbor chart to place additional vessels and observe duplicate boxes merge when suppression is enabled.</p>
+        </div>
+      </div>
+
+      <div class="instrument">
+        <canvas id="sceneCanvas" width="900" height="390" aria-label="Simulated satellite harbor tile showing ship bounding boxes"></canvas>
+        <div class="readout-bar">
+          <div class="readout"><div class="k">Raw windows</div><div class="v mono" id="rawHits">0</div></div>
+          <div class="readout"><div class="k">Above threshold</div><div class="v mono" id="threshHits">0</div></div>
+          <div class="readout"><div class="k">Final detections</div><div class="v mono keep" id="finalHits">0</div></div>
+          <div class="readout"><div class="k">Duplicates merged</div><div class="v mono drop" id="suppressedHits">0</div></div>
+        </div>
+        <div class="sample-note">Illustrative browser simulation of the sliding-window and NMS logic in Transfer_Learning.ipynb. Trained Keras weights are not stored in the repository.</div>
+      </div>
+    </section>
+
+    <section class="block" id="benchmarks">
+      <div class="split">
+        <div>
+          <h2>Model comparison</h2>
+          <p class="intro">Both architectures trained on the same 60/20/20 split of 4,000 satellite patches. Residual skip connections and batch normalization reduced calibration error sharply, which matters when gating scene detections at 0.90 confidence.</p>
+          <table>
+            <thead>
+              <tr><th>Architecture</th><th class="num">Train acc</th><th class="num">Test acc</th><th class="num">Val loss</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Custom 4-layer CNN</td><td class="num mono">~94.6%</td><td class="num mono">96.6%</td><td class="num mono">0.1028</td></tr>
+              <tr><td><strong>ResNet transfer learning</strong></td><td class="num mono">~97.0%</td><td class="num mono"><strong>98.1%</strong></td><td class="num mono"><strong>0.0419</strong></td></tr>
+            </tbody>
+          </table>
+          <p class="detail-note">Validation loss dropped 59.2% (0.1028 to 0.0419). Test accuracy improved 1.5 percentage points.</p>
+        </div>
+        <div>
+          <div class="btn-row" style="margin-bottom:14px;">
+            <button type="button" class="primary" data-metric="acc">Show accuracy</button>
+            <button type="button" data-metric="loss">Show validation loss</button>
+          </div>
+          <div class="chart-box"><canvas id="benchChart"></canvas></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="dataset">
+      <div class="split">
+        <div>
+          <h2>ShipsNet composition and split</h2>
+          <p class="intro">The 3:1 ratio of ship to non-ship patches encourages memorization of open water unless paired with stratified partitioning and geometric augmentation.</p>
+          <table>
+            <thead><tr><th>Property</th><th class="num">Value</th></tr></thead>
+            <tbody>
+              <tr><td>Total patches</td><td class="num mono">4,000</td></tr>
+              <tr><td>Ship / Non-ship</td><td class="num mono">3,000 / 1,000</td></tr>
+              <tr><td>Image size</td><td class="num mono">80 × 80 RGB</td></tr>
+              <tr><td>Train / Validation / Test</td><td class="num mono">2,400 / 800 / 800</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="chart-box"><canvas id="splitChart"></canvas></div>
+      </div>
+    </section>
+
+    <section class="block" id="pipeline">
+      <h2>Notebook pipeline</h2>
+      <p class="intro">Select a stage to inspect how raw JSON pixels become filtered scene bounding boxes.</p>
+      <div class="stage-row" role="tablist" aria-label="Pipeline stages">
+        <button type="button" class="stage-btn active" role="tab" aria-selected="true" data-step="0"><span class="mono">Stage 1</span><strong>Load and normalize</strong></button>
+        <button type="button" class="stage-btn" role="tab" aria-selected="false" data-step="1"><span class="mono">Stage 2</span><strong>Augment imbalance</strong></button>
+        <button type="button" class="stage-btn" role="tab" aria-selected="false" data-step="2"><span class="mono">Stage 3</span><strong>Train and regularize</strong></button>
+        <button type="button" class="stage-btn" role="tab" aria-selected="false" data-step="3"><span class="mono">Stage 4</span><strong>Suppress duplicates</strong></button>
+      </div>
+      <div class="stage-panel" id="stagePanel"></div>
+    </section>
+
+    <section class="block" id="applications" style="border-bottom:0;">
+      <h2>Where this applies</h2>
+      <p class="intro">Optical vessel detection turns periodic satellite passes into structured berth, lane, and compliance counts. Production deployments pair optical imagery with SAR radar to stay reliable through clouds and night passes.</p>
+      <div class="use-grid">
+        <div class="use-item"><h3>Port congestion tracking</h3><p>Counts anchored and docked vessels outside major hubs earlier than delayed AIS manifests.</p></div>
+        <div class="use-item"><h3>Dark vessel screening</h3><p>Flags hulls visible in imagery with no matching transponder signal inside protected zones.</p></div>
+        <div class="use-item"><h3>Marine insurance</h3><p>Measures fleet exposure near weather systems or closed shipping straits before claims arrive.</p></div>
+      </div>
+      <div class="calc-strip">
+        <div class="ctrl">
+          <label for="tilesSlider"><span>Satellite tiles per day</span><strong class="mono" id="tilesVal">500</strong></label>
+          <input type="range" id="tilesSlider" min="50" max="5000" step="50" value="500" />
+        </div>
+        <div class="ctrl">
+          <label for="secSlider"><span>Manual review per tile</span><strong class="mono" id="secVal">18 s</strong></label>
+          <input type="range" id="secSlider" min="5" max="60" value="18" />
+        </div>
+        <div class="calc-out">
+          <div class="k">Illustrative monthly review hours automated</div>
+          <div class="v mono" id="hoursSaved">73.6 hrs</div>
+        </div>
+      </div>
+      <p class="detail-note">Estimate assumes 98.1% auto-triage across 30 days. Low-confidence windows still require human analyst review in operational workflows.</p>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap foot-inner">
+      <span>Ayush Kumar</span>
+      <div class="foot-links">
+        <a href="https://github.com/Ayushkumr1/Ship-detection" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://ayushkumr1.github.io/" target="_blank" rel="noopener">Portfolio</a>
+        <a href="https://www.linkedin.com/in/ayushkumr" target="_blank" rel="noopener">LinkedIn</a>
+        <a href="https://www.kaggle.com/ayushkumr" target="_blank" rel="noopener">Kaggle</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const chartText = '#8ea3b3', chartGrid = '#243544';
+    new Chart(document.getElementById('splitChart'), {
+      type: 'bar',
+      data: {
+        labels: ['Train (60%)', 'Validation (20%)', 'Test (20%)'],
+        datasets: [
+          { label: 'Ship', data: [1800, 600, 600], backgroundColor: '#2a9d8f' },
+          { label: 'Non-ship', data: [600, 200, 200], backgroundColor: '#486073' }
+        ]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        scales: { x: { stacked: true, ticks: { color: chartText }, grid: { display: false } }, y: { stacked: true, ticks: { color: chartText }, grid: { color: chartGrid } } },
+        plugins: { legend: { position: 'bottom', labels: { color: chartText } } }
+      }
+    });
+
+    let benchChart;
+    function drawBench(mode) {
+      if (benchChart) benchChart.destroy();
+      const data = mode === 'acc'
+        ? { labels: ['Custom CNN', 'ResNet'], datasets: [{ label: 'Train accuracy (%)', data: [94.6, 97.0], backgroundColor: '#486073' }, { label: 'Test accuracy (%)', data: [96.6, 98.1], backgroundColor: '#2a9d8f' }] }
+        : { labels: ['Custom CNN', 'ResNet'], datasets: [{ label: 'Validation loss (lower is better)', data: [0.1028, 0.0419], backgroundColor: ['#d65a31', '#2a9d8f'] }] };
+      benchChart = new Chart(document.getElementById('benchChart'), {
+        type: 'bar', data,
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          scales: { x: { ticks: { color: chartText }, grid: { display: false } }, y: { min: mode === 'acc' ? 90 : 0, max: mode === 'acc' ? 100 : 0.12, ticks: { color: chartText }, grid: { color: chartGrid } } },
+          plugins: { legend: { position: 'bottom', labels: { color: chartText } } }
+        }
+      });
+    }
+    document.querySelectorAll('[data-metric]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('[data-metric]').forEach(b => b.classList.remove('primary'));
+        btn.classList.add('primary');
+        drawBench(btn.dataset.metric);
+      });
+    });
+    drawBench('acc');
+
+    const stages = [
+      { title: 'Load and normalize patches', body: 'Reads shipsnet.json, reshapes 80×80 RGB vectors into channels-last tensors, scales pixel values to [0, 1], and prepares stratified 60/20/20 splits with one-hot targets.', code: "with open('shipsnet/shipsnet.json') as f:\n    dataset = json.load(f)\nX = np.array(dataset['data']).reshape(-1, 3, 80, 80)\nX = X.transpose(0, 2, 3, 1) / 255.0\ny = to_categorical(dataset['labels'], 2)" },
+      { title: 'Geometric augmentation', body: 'Applies random rotation up to 25°, width and height shifts of 10%, shear and zoom of 20%, and horizontal flips so models learn vessel geometry rather than water noise.', code: "datagen = ImageDataGenerator(\n    rotation_range=25,\n    width_shift_range=0.1,\n    height_shift_range=0.1,\n    shear_range=0.2,\n    zoom_range=0.2,\n    horizontal_flip=True\n)" },
+      { title: 'Training and regularization', body: 'Uses Adam, categorical cross-entropy, learning-rate scheduling, and early stopping. ResNet skip connections and batch normalization cut validation loss from 0.1028 to 0.0419.', code: "model.compile(\n    optimizer='adam',\n    loss='categorical_crossentropy',\n    metrics=['accuracy']\n)\n# Test accuracy: CNN 96.6%, ResNet 98.1%" },
+      { title: 'Sliding-window inference and NMS', body: 'Extracts 80×80 patches across full harbor scenes, filters probabilities below 0.90, and merges overlapping candidate boxes via non-maximum suppression.', code: "candidates = [b for b in windows if b.score >= 0.90]\nboxes = non_max_suppression(\n    candidates,\n    iou_threshold=0.35\n)" }
+    ];
+    function showStage(i) {
+      const s = stages[i];
+      document.getElementById('stagePanel').innerHTML = `<div><h3 style="font-size:1.1rem;margin-bottom:8px;">${s.title}</h3><p style="color:var(--muted);font-size:0.95rem;">${s.body}</p></div><pre><code>${s.code}</code></pre>`;
+    }
+    document.querySelectorAll('.stage-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.stage-btn').forEach(b => { b.classList.remove('active'); b.setAttribute('aria-selected', 'false'); });
+        btn.classList.add('active'); btn.setAttribute('aria-selected', 'true');
+        showStage(Number(btn.dataset.step));
+      });
+    });
+    showStage(0);
+
+    const canvas = document.getElementById('sceneCanvas');
+    const ctx = canvas.getContext('2d');
+    let ships = [
+      { x: 165, y: 120, a: 0.18 },
+      { x: 345, y: 245, a: -0.32 },
+      { x: 560, y: 112, a: 0.06 },
+      { x: 740, y: 265, a: 0.38 }
+    ];
+    function iou(a, b) {
+      const x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y);
+      const x2 = Math.min(a.x + a.w, b.x + b.w), y2 = Math.min(a.y + a.h, b.y + b.h);
+      const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+      return inter / (a.w * a.h + b.w * b.h - inter || 1);
+    }
+    function drawScene() {
+      const thresh = parseFloat(document.getElementById('confSlider').value);
+      const useNms = document.getElementById('nmsToggle').checked;
+      document.getElementById('confVal').textContent = thresh.toFixed(2);
+      ctx.fillStyle = '#0d1b26';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Chart coordinate lines
+      ctx.strokeStyle = 'rgba(142,163,179,0.12)';
+      ctx.lineWidth = 1;
+      for (let x = 0; x < canvas.width; x += 60) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke(); }
+      for (let y = 0; y < canvas.height; y += 60) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke(); }
+
+      // Pier edge
+      ctx.fillStyle = '#1b2936';
+      ctx.fillRect(0, 0, 52, canvas.height);
+      ctx.strokeStyle = '#385063';
+      ctx.beginPath(); ctx.moveTo(52, 0); ctx.lineTo(52, canvas.height); ctx.stroke();
+
+      ships.forEach(s => {
+        ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(s.a);
+        ctx.fillStyle = 'rgba(232,238,242,0.14)'; ctx.fillRect(-40, -5, 34, 10);
+        ctx.fillStyle = '#cfd9e0';
+        ctx.beginPath(); ctx.moveTo(22, 0); ctx.lineTo(-15, -7.5); ctx.lineTo(-19, 0); ctx.lineTo(-15, 7.5); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#b4533c'; ctx.fillRect(-7, -4, 9, 8);
+        ctx.restore();
+      });
+
+      const boxes = [];
+      ships.forEach(s => {
+        boxes.push({ x: s.x - 28, y: s.y - 22, w: 56, h: 44, conf: 0.96, ship: true });
+        boxes.push({ x: s.x - 19, y: s.y - 15, w: 54, h: 42, conf: 0.86, ship: true });
+        boxes.push({ x: s.x - 34, y: s.y - 26, w: 58, h: 46, conf: 0.78, ship: true });
+      });
+      boxes.push({ x: 255, y: 285, w: 48, h: 40, conf: 0.62, ship: false });
+      boxes.push({ x: 635, y: 190, w: 48, h: 40, conf: 0.56, ship: false });
+
+      const passed = boxes.filter(b => b.conf >= thresh).sort((a, b) => b.conf - a.conf);
+      const kept = [];
+      passed.forEach(b => { if (!useNms || kept.every(k => iou(k, b) < 0.25)) kept.push(b); });
+
+      passed.forEach(b => {
+        if (!kept.includes(b)) {
+          ctx.strokeStyle = 'rgba(212,154,58,0.45)';
+          ctx.setLineDash([4, 4]); ctx.lineWidth = 1.25;
+          ctx.strokeRect(b.x, b.y, b.w, b.h); ctx.setLineDash([]);
+        }
+      });
+      kept.forEach(b => {
+        ctx.strokeStyle = b.ship ? '#2a9d8f' : '#d65a31';
+        ctx.lineWidth = 2; ctx.strokeRect(b.x, b.y, b.w, b.h);
+        ctx.fillStyle = b.ship ? '#2a9d8f' : '#d65a31';
+        ctx.fillRect(b.x, b.y - 17, 42, 17);
+        ctx.fillStyle = '#091217';
+        ctx.font = '500 11px "IBM Plex Mono", monospace';
+        ctx.fillText(Math.round(b.conf * 100) + '%', b.x + 6, b.y - 5);
+      });
+
+      document.getElementById('rawHits').textContent = boxes.length;
+      document.getElementById('threshHits').textContent = passed.length;
+      document.getElementById('finalHits').textContent = kept.length;
+      document.getElementById('suppressedHits').textContent = passed.length - kept.length;
+    }
+    canvas.addEventListener('click', e => {
+      const r = canvas.getBoundingClientRect();
+      const x = (e.clientX - r.left) * (canvas.width / r.width);
+      const y = (e.clientY - r.top) * (canvas.height / r.height);
+      ships.push({ x: Math.max(85, Math.min(canvas.width - 35, x)), y: Math.max(35, Math.min(canvas.height - 35, y)), a: (Math.random() - 0.5) * 0.9 });
+      drawScene();
+    });
+    document.getElementById('confSlider').addEventListener('input', drawScene);
+    document.getElementById('nmsToggle').addEventListener('change', drawScene);
+    document.getElementById('randBtn').addEventListener('click', () => {
+      ships = Array.from({ length: 5 }, () => ({ x: 110 + Math.random() * 720, y: 65 + Math.random() * 260, a: (Math.random() - 0.5) }));
+      drawScene();
+    });
+    document.getElementById('clearBtn').addEventListener('click', () => { ships = []; drawScene(); });
+
+    function updateRoi() {
+      const tiles = Number(document.getElementById('tilesSlider').value);
+      const sec = Number(document.getElementById('secSlider').value);
+      document.getElementById('tilesVal').textContent = tiles.toLocaleString();
+      document.getElementById('secVal').textContent = sec + ' s';
+      document.getElementById('hoursSaved').textContent = ((tiles * 30 * sec * 0.981) / 3600).toFixed(1) + ' hrs';
+    }
+    document.getElementById('tilesSlider').addEventListener('input', updateRoi);
+    document.getElementById('secSlider').addEventListener('input', updateRoi);
+    drawScene(); updateRoi();
+  </script>
+</body>
+</html>
